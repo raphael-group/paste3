@@ -821,26 +821,32 @@ def line_search_partial(
     a_spatial_dist : torch.Tensor
         Spot distance matrix in the first slice.
     b_spatial_dist : torch.Tensor
-        Spot distance matrix in the first slice.
+        Spot distance matrix in the second slice.
     pi_diff : torch.Tensor
         Difference between the optimal map found by linearization in the fused wasserstein algorithm and the value at a given iteration
-    loss_fun : str, Optional
-        Loss function to be used in optimization. Default is "square_loss".
+    f_cost : Callable
+        Full fused objective evaluated at a transport plan.
+    f_gradient : Callable
+        Gradient of the unweighted spatial loss using the supplied plan's marginals.
 
     Returns
     -------
     minimal_cost : float
         The optimal step size of the fused wasserstein
     a : float
-        The computed value for the first cost component.
+        Quadratic coefficient of the objective along the search direction.
     cost_G : float
         The final cost after the update of the transport plan.
     """
 
-    dot = torch.matmul(torch.matmul(a_spatial_dist, pi_diff), b_spatial_dist.T)
-    a = alpha * torch.sum(dot * pi_diff)
-    b = (1 - alpha) * torch.sum(exp_dissim_matrix * pi_diff) + 2 * alpha * torch.sum(
-        f_gradient(pi_diff) * 0.5 * pi
+    # Keep the distance arguments for compatibility. f_gradient captures both.
+    del a_spatial_dist, b_spatial_dist
+
+    # Partial transport can change both marginals along the search direction.
+    grad_diff = f_gradient(pi_diff)
+    a = 0.5 * alpha * torch.sum(grad_diff * pi_diff)
+    b = (1 - alpha) * torch.sum(exp_dissim_matrix * pi_diff) + alpha * torch.sum(
+        grad_diff * pi
     )
     minimal_cost = ot.optim.solve_1d_linesearch_quad(a, b)
     cost_G = f_cost(pi + minimal_cost * pi_diff)

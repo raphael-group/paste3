@@ -199,5 +199,31 @@ def test_line_search_partial(spot_distance_matrix):
         f_gradient=f_gradient,
     )
     assert minimal_cost == 1.0
-    assert pytest.approx(a) == 0.4858849047237918
+    # Recover the quadratic coefficient from the objective along the segment.
+    expected_a = 2 * (f_cost(G) + f_cost(G + deltaG) - 2 * f_cost(G + 0.5 * deltaG))
+    assert a == pytest.approx(expected_a)
     assert pytest.approx(cost_G) == 102.6333512778727
+
+
+@pytest.mark.parametrize("mass", [0.5, 0.75])
+def test_partial_line_search_with_changing_marginals(mass):
+    distances = torch.tensor([[0, 1], [1, 0]], dtype=torch.float64)
+    expression = torch.tensor([[0.75, 1], [1, 0.875]], dtype=torch.float64)
+    weights = torch.tensor([0.5, 0.5], dtype=torch.float64)
+    initial = mass * torch.outer(weights, weights)
+
+    plan, _ = my_fused_gromov_wasserstein(
+        expression,
+        distances,
+        distances,
+        weights,
+        weights,
+        alpha=0.5,
+        overlap_fraction=mass,
+        pi_init=initial,
+        numItermax=1,
+    )
+
+    # Both expression and spatial costs decrease all the way to this endpoint.
+    expected = torch.tensor([[0.5, 0], [0, mass - 0.5]], dtype=torch.float64)
+    torch.testing.assert_close(plan, expected)

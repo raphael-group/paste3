@@ -21,16 +21,16 @@ def test_dataset_pairwise_align(sample_data_files):
 
     assert len(aligned_dataset) == 3  # same number of slices, but aligned
 
-    assert np.allclose(rotation_angles[0].detach().cpu().numpy(), 0.07333706179204347)
-    assert np.allclose(rotation_angles[1].detach().cpu().numpy(), -0.05378653217862863)
+    assert np.allclose(rotation_angles[0].detach().cpu().numpy(), 0.0752700683887731)
+    assert np.allclose(rotation_angles[1].detach().cpu().numpy(), -0.05632775796071836)
 
     assert np.allclose(
         torch.stack(translations[0]).detach().cpu().numpy(),
-        [[18.48282774, 22.53792994], [19.00173271, 14.72333356]],
+        [[18.48017392, 22.55185550], [19.00711717, 14.71012733]],
     )
     assert np.allclose(
         torch.stack(translations[1]).detach().cpu().numpy(),
-        [[5.39930207, 4.79523229], [19.06410298, 20.61153107]],
+        [[5.42311215, 4.86819328], [19.06433670, 20.62104248]],
     )
 
 

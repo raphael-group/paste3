@@ -105,7 +105,8 @@ def pairwise_align(
         - 'pca' for Principal Component Analysis,
         - 'glmpca' for Generalized Linear Model PCA.
     pi_init : np.ndarray, optional
-        Initial transport plan. If None, it will be computed.
+        Initial transport plan. For partial alignment, the plan is rescaled to
+        the requested mass and its row and column sums must fit the spot weights.
     a_spots_weight : np.ndarray, optional
         Weight distribution for the spots in the first slice. If None, uniform weights are used.
     b_spots_weight : np.ndarray, optional
@@ -204,7 +205,10 @@ def pairwise_align(
 
     if pi_init is not None:
         pi_init = torch.Tensor(pi_init).double().to(device)
-        pi_init = (1 / torch.sum(pi_init)) * pi_init
+        mass = pi_init.sum()
+        if overlap_fraction and (not torch.isfinite(mass) or mass <= 0):
+            raise ValueError("Partial pi_init must have finite positive mass.")
+        pi_init = ((overlap_fraction or 1.0) / mass) * pi_init
 
     return my_fused_gromov_wasserstein(
         exp_dissim_matrix,
@@ -592,6 +596,29 @@ def center_NMF(
     return new_feature_matrix, new_coeff_matrix
 
 
+def _partial_initial_plan(pi_init, mass, a, b, cost):
+    """Build or validate a feasible starting plan for partial transport."""
+    if pi_init is None:
+        # POT's default outer product transports the full mass.
+        plan = mass * torch.outer(a / a.sum(), b / b.sum())
+    else:
+        plan = torch.as_tensor(pi_init, dtype=cost.dtype, device=cost.device)
+
+    if plan.shape != cost.shape:
+        raise ValueError("pi_init must have the same shape as the cost matrix.")
+    if not torch.isfinite(plan).all() or torch.any(plan < 0):
+        raise ValueError("pi_init must be finite and nonnegative.")
+
+    # Both input conversion and dummy weights can introduce float32 rounding.
+    tol = max(1e-7, 8 * torch.finfo(plan.dtype).eps)
+    total = plan.sum()
+    if total <= 0 or torch.abs(total - mass) > tol:
+        raise ValueError("pi_init must have the requested overlap mass.")
+    if torch.any(plan.sum(1) > a + tol) or torch.any(plan.sum(0) > b + tol):
+        raise ValueError("pi_init row or column sums exceed the spot weights.")
+    return plan
+
+
 def my_fused_gromov_wasserstein(
     exp_dissim_matrix: torch.Tensor,
     a_spatial_dist: torch.Tensor,
@@ -632,8 +659,10 @@ def my_fused_gromov_wasserstein(
         Setting \alpha = 0 uses only transcriptional information, while \alpha = 1 uses only spatial coordinates.
     overlap_fraction : float, Option
         Fraction of overlap between the two slices, must be between 0 and 1. If None, full alignment is performed.
-    pi_init : torch.Tensor, Optional
-        Initial transport plan. If None, it will be computed.
+    pi_init : torch.Tensor or np.ndarray, optional
+        For partial alignment, a supplied plan must already have the requested
+        mass and respect both spot weight bounds. By default the solver scales
+        the independent coupling to the requested mass.
     loss_fun : str, Optional
         Loss function to be used in optimization. Default is "square_loss".
     armijo : bool, Optional
@@ -772,6 +801,11 @@ def my_fused_gromov_wasserstein(
             exp_dissim_matrix,
             numItermaxEmd,
             log=True,
+        )
+
+    if overlap_fraction:
+        pi_init = _partial_initial_plan(
+            pi_init, overlap_fraction, a_spots_weight, b_spots_weight, exp_dissim_matrix
         )
 
     pi, info = ot.optim.generic_conditional_gradient(

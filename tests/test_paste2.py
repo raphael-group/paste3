@@ -4,10 +4,103 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 import torch
+from anndata import AnnData
 
 from paste3.paste import my_fused_gromov_wasserstein, pairwise_align
 
 test_dir = Path(__file__).parent / "data"
+
+
+@pytest.mark.parametrize(
+    ("initial", "expected_loss"),
+    [(None, 1.25), (np.array([[0, 2], [0, 0]]), 1.5)],
+)
+def test_partial_pairwise_initial_mass(initial, expected_loss):
+    adata = AnnData(np.ones((2, 1)))
+    adata.obsm["spatial"] = np.array([[0, 0], [1, 0]])
+    _, log = pairwise_align(
+        adata,
+        adata.copy(),
+        overlap_fraction=0.5,
+        exp_dissim_matrix=np.array([[1, 3], [4, 2]]),
+        alpha=0,
+        pi_init=initial,
+        use_gpu=False,
+        maxIter=1,
+    )
+
+    # With no spatial cost the first loss is the cost of the initial plan.
+    assert log["loss"][0] == pytest.approx(expected_loss)
+
+
+@pytest.mark.parametrize(
+    ("initial", "expected_loss"),
+    [(None, 1.375), (np.array([[0.25, 0], [0, 0.25]]), 0.75)],
+)
+def test_partial_armijo_preserves_mass(initial, expected_loss):
+    distances = torch.tensor([[0, 1], [1, 0]], dtype=torch.float64)
+    plan, log = my_fused_gromov_wasserstein(
+        torch.tensor([[1, 3], [4, 2]], dtype=torch.float64),
+        distances,
+        distances,
+        torch.tensor([0.25, 0.75], dtype=torch.float64),
+        torch.tensor([0.5, 0.5], dtype=torch.float64),
+        alpha=0,
+        overlap_fraction=0.5,
+        pi_init=initial,
+        armijo=True,
+        numItermax=1,
+    )
+    assert log["loss"][0] == pytest.approx(expected_loss)
+    assert plan.sum() == pytest.approx(0.5)
+
+
+def test_reuse_partial_plan_at_small_overlap():
+    distances = torch.tensor([[0, 1], [1, 0]], dtype=torch.float64)
+    weights = torch.tensor([0.5, 0.5], dtype=torch.float64)
+    cost = torch.tensor([[1, 3], [4, 2]], dtype=torch.float64)
+    plan = None
+    for _ in range(2):
+        plan, _ = my_fused_gromov_wasserstein(
+            cost,
+            distances,
+            distances,
+            weights,
+            weights,
+            alpha=0,
+            overlap_fraction=0.05,
+            pi_init=plan,
+            numItermax=1,
+        )
+        assert plan.sum() == pytest.approx(0.05, abs=1e-7)
+
+
+@pytest.mark.parametrize(
+    "initial",
+    [
+        [[0.75]],
+        [[np.nan, 0], [0, 0.25]],
+        [[-0.125, 0.375], [0.5, 0]],
+        [[0.5, 0], [0, 0.5]],
+        [[0.375, 0.375], [0, 0]],
+        [[0.375, 0], [0.375, 0]],
+    ],
+)
+@patch("paste3.paste.ot.optim.generic_conditional_gradient", return_value=(None, {}))
+def test_invalid_partial_warm_start(solver, initial):
+    distances = torch.tensor([[0, 1], [1, 0]], dtype=torch.float64)
+    weights = torch.tensor([0.5, 0.5], dtype=torch.float64)
+    with pytest.raises(ValueError, match="pi_init"):
+        my_fused_gromov_wasserstein(
+            torch.ones_like(distances),
+            distances,
+            distances,
+            weights,
+            weights,
+            overlap_fraction=0.75,
+            pi_init=torch.tensor(initial, dtype=torch.float64),
+        )
+    solver.assert_not_called()
 
 
 @patch("paste3.paste.dissimilarity_metric")
@@ -47,7 +140,7 @@ def test_partial_pairwise_align_given_cost_matrix(slices):
         maxIter=10,
     )
     assert np.allclose(data["expected_pairwise_info"], pairwise_info)
-    assert log["loss"][-1].cpu().numpy() == pytest.approx(40.86494022326222)
+    assert log["loss"][-1].cpu().numpy() == pytest.approx(40.86483778564373)
 
 
 def test_partial_pairwise_align_histology(slices2):
@@ -63,7 +156,7 @@ def test_partial_pairwise_align_histology(slices2):
         maxIter=10,
         do_histology=True,
     )
-    assert log["loss"][-1].cpu().numpy() == pytest.approx(88.06713721008786)
+    assert log["loss"][-1].cpu().numpy() == pytest.approx(88.17782746699669)
     assert np.allclose(pairwise_info.cpu().numpy(), data["expected_pi"])
 
 
@@ -73,15 +166,15 @@ def test_partial_pairwise_align_histology(slices2):
         (
             False,
             {
-                "err": [0.047201842558232954],
+                "err": [0.04725039365366097],
                 "loss": [
-                    174.40490055003175,
-                    52.31031712851437,
-                    35.35388862002473,
-                    30.84819243143108,
-                    30.770197475353303,
-                    30.764346125679705,
-                    30.76336403641352,
+                    98.24808768269102,
+                    52.68281009514989,
+                    35.43598066425592,
+                    30.82652947795306,
+                    30.770076302105082,
+                    30.763775615408637,
+                    30.763418901496706,
                     30.76332791868975,
                     30.762808654741757,
                     30.762727812006336,
@@ -94,15 +187,15 @@ def test_partial_pairwise_align_histology(slices2):
         (
             True,
             {
-                "err": [0.047201842558232954, 9.659795787581263e-08],
+                "err": [0.04725039365366097, 9.659795787581263e-08],
                 "loss": [
-                    174.40490055003175,
-                    53.40351168112147,
-                    35.56234792074645,
-                    30.897730857089122,
-                    30.772178816776396,
-                    30.764588004718327,
-                    30.76338000971795,
+                    98.24808768269102,
+                    53.21849375707397,
+                    35.64554887837073,
+                    30.881993914750474,
+                    30.771324406079934,
+                    30.763800504925744,
+                    30.763423666283348,
                     30.763328599181595,
                     30.762818343959903,
                     30.762728863994308,
